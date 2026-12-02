@@ -24,6 +24,12 @@
 // turn the wheel; right fire or a pad's A or ZR is the accelerator, left
 // fire or B or ZL the brake; joystick up or R picks HI, down or L LO;
 // keypad * or # or - is a coin.
+//
+// Keypad 3 (or a USB pad's Home) opens the settings page: the board's DIP
+// switches by MAME's names (../../lib/dips, polepos_dips.h), kept in
+// polepos.dip next to the set. The board waits while it's up. Pole
+// Position reads its switches when it starts, so a change starts the board
+// again, with its NVRAM (the high scores) kept, as over MAME's reset.
 #include <stdio.h>
 #include <string.h>
 
@@ -37,12 +43,14 @@
 #include "cvsd.h"
 #include "cvxip.h"
 #include "vdp.h"
+#include "dips/dipscard.h"
 #include "gbkernel.h"
 #include "handoff.h"
 #include "ppcard.h"
 #include "ppcv.h"
 #include "pppad.h"
 #include "pprun.h"
+#include "polepos_dips.h"
 
 #define OPEN_US     20000           // serve the console this long before the card's (blocking) start
 #define WATCHDOG_MS 4000            // a hang reboots into the menu
@@ -67,6 +75,13 @@ static fs_t *fs;
 static canvas_t *canvas;
 #define CANVAS      (*canvas)
 #define STORE_AT    ((sizeof(canvas_t) + 0xfffu) & ~0xfffu)
+static dips_t dips;                         // the settings page, and the board's switches
+static char dips_dir[FS_LNAME];
+static const char *dips_where;              // the set's folder: polepos.dip goes there
+static uint8_t in_joy, in_fire, in_key;     // this list's controls (controls())
+static gamepad_t in_pad;
+static bool in_have;
+#define KEY_3       0xC                     // keypad 3's code, as the kernel reports it (0's is PPKEY_0)
 
 // ---- the console ---------------------------------------------------------------------
 static void tasks(void) {
@@ -140,15 +155,25 @@ static void card_tick(void) {
 // ---- the game ------------------------------------------------------------------------
 static uint32_t published, frames_at_start, us_max, pics_at_note;
 
-// one list: the controls, the board for the list's time, the list made,
-// then handed over as soon as core 1 takes it
-static void game_list(void) {
-    uint32_t t0 = time_us_32();
-    uint8_t joy, fire, key;
-    cvf_input(&joy, &fire, &key);
-    gamepad_t g;
-    bool have = cvpad_get(0, &g);
-    pppad_frame(&pad, joy, fire, key, have ? &g : NULL, &pp_in);
+// this list's controls; returns the settings page's keys (dips_keys:
+// keypad 3 or a pad's Home opens it; the joystick, the d-pad or the left
+// stick; a fire button or a face button; keypad 0)
+static unsigned controls(void) {
+    cvf_input(&in_joy, &in_fire, &in_key);
+    in_have = cvpad_get(0, &in_pad);
+    const uint32_t b = in_have ? in_pad.buttons : 0;
+    const int lx = in_have ? in_pad.lx : 0, ly = in_have ? in_pad.ly : 0;
+    const bool up = !(in_joy & 1) || (b & GP_UP) || ly >= 1024, down = !(in_joy & 4) || (b & GP_DOWN) || ly <= -1024;
+    const bool left = !(in_joy & 8) || (b & GP_LEFT) || lx <= -1024, right = !(in_joy & 2) || (b & GP_RIGHT) || lx >= 1024;
+    const bool fire = (in_fire & 3) != 3 || (b & (GP_SOUTH | GP_EAST | GP_WEST | GP_NORTH));
+    const int digit = in_key == KEY_3 ? 3 : in_key == PPKEY_0 ? 0 : -1;
+    return dips_keys(up, down, left, right, fire, digit, -1, b & GP_HOME);
+}
+
+// one list (the controls taken): the board for the list's time, the list
+// made, then handed over as soon as core 1 takes it
+static void game_list(uint32_t t0) {
+    pppad_frame(&pad, in_joy, in_fire, in_key, in_have ? &in_pad : NULL, &pp_in);
     list_len = pprun_list(&run, list);
     uint32_t us = time_us_32() - t0;
     if (us > us_max) us_max = us;
@@ -177,6 +202,69 @@ static void update_note(void) {
     pics_at_note = enc.stats.pictures;
     us_max = 0;
 }
+
+// ---- the settings page (lib/dips) ----------------------------------------------------
+// While it's up the board waits where it is, and the lists are the page's,
+// drawn on the messages' canvas, with the sound off. Once it has closed the
+// canvas is scratch: the NVRAM kept over a restart, and the card's fs_t and
+// a sector to save the settings (dips_frame() gets no fs_t, as the one
+// from the start was in the board's SRAM).
+#define PAGE_FS     sizeof pp_nvram
+#define PAGE_SECTOR (PAGE_FS + ((sizeof(fs_t) + 7) & ~(size_t)7))
+_Static_assert(PAGE_SECTOR + 512 <= sizeof(canvas_t), "the canvas holds the NVRAM, an fs_t and a sector");
+
+static void page_text(void *ctx, int col, int row, const char *s, uint8_t colour) {
+    (void)ctx;
+    canvas_fill(&CANVAS, col * 8, row * 8, (int)strlen(s) * 8, 8, C_BLACK);
+    canvas_text(&CANVAS, col * 8, row * 8, s, colour, 1);
+}
+
+static void page_open(void *ctx) {
+    (void)ctx;
+    canvas_init(&CANVAS);
+}
+
+static void page_list(void *ctx) {
+    (void)ctx;
+    if (dips.dirty) {
+        dips_draw(&dips, page_text, NULL);
+        ppcv_canvas(&enc, &CANVAS.px[0][0]);    // (the game's next picture is drawn whole)
+    }
+    ppcv_sound(&enc, NULL, 0);
+    list_len = ppcv_tv_frame(&enc, list);
+    while (!cvf_publish(list, list_len)) tasks();
+}
+
+static bool save_settings(void) {
+    uint8_t *scratch = (uint8_t *)canvas;
+    fs_t *cfs = (fs_t *)(void *)(scratch + PAGE_FS);
+    if (fs_mount(cfs, cvsd_read) != FS_OK) return false;
+    fs_set_writer(cfs, cvsd_write);
+    return dips_save(&dips, cfs, dips_where, scratch + PAGE_SECTOR);
+}
+
+// the page closed: a change saved, the switches set and the board started
+// again; with none the game carries on. Either way the note's count of
+// lists run again starts again, as at the start.
+static void page_back(void *ctx, bool changed) {
+    (void)ctx;
+    if (changed) {
+        dips.saved = save_settings();
+        if (!dips.saved) cvf_note(GAME ": settings not saved");
+        pp_in.dswa = dips_port(&dips, 0, pp_in.dswa);
+        pp_in.dswb = dips_port(&dips, 1, pp_in.dswb);
+        uint8_t *scratch = (uint8_t *)canvas;
+        memcpy(scratch, pp_nvram, sizeof pp_nvram);
+        pp_init(&roms);
+        memcpy(pp_nvram, scratch, sizeof pp_nvram);
+        pprun_start(&run, &enc);
+    }
+    frames_at_start = cvf_frames();
+    published = 0;
+    pics_at_note = enc.stats.pictures;
+    us_max = 0;
+}
+static const dips_calls_t page = {page_open, page_list, page_back};
 
 int main(void) {
     static const cvf_config_t cfg = {gbkernel_bin, GBKERNEL_BIN_LEN, handoff_bin, HANDOFF_BIN_LEN};
@@ -235,6 +323,15 @@ int main(void) {
         }
         fail("PUT MAME'S POLEPOS.ZIP AND", "NAMCO51-54.ZIP IN /ARCADE", l2, note);
     }
+    // the settings: polepos.dip next to the set, if it's there (the room
+    // for the card's reads is free now: a sector of it)
+    dips_init(&dips, &polepos_dips);
+    dips_where = dips_folder(fs, "/POLEPOS", dips_dir);
+    if (dips_load(&dips, fs, dips_where, spare)) {
+        pp_in.dswa = dips_port(&dips, 0, pp_in.dswa);
+        pp_in.dswb = dips_port(&dips, 1, pp_in.dswb);
+    }
+
     pproms_roms(&roms);
     memcpy(road, roms.road, sizeof road);
     roms.road = road;
@@ -247,7 +344,12 @@ int main(void) {
     while (list_pending) tasks(), publish();          // the last message's list out first
     frames_at_start = cvf_frames();
     for (;;) {
-        game_list();
+        const uint32_t t0 = time_us_32();
+        if (!dips_frame(&dips, controls(), NULL, dips_where, NULL, &page, NULL)) {
+            tasks();
+            continue;
+        }
+        game_list(t0);
         update_note();
     }
 }

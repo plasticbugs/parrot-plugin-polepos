@@ -563,8 +563,12 @@ static uint8_t in0_port(void);
 // build, test/iocmp.sh; the commands as namco51.cpp lists them). Its
 // inputs are sampled at each VBLANK, as its timer counts them: a coin or a
 // start that came on since the last is taken then, and a button's edge is
-// shown until the next. MAME's default DIP switches only (the bytes that
-// carry DSWB were seen with those).
+// shown until the next. Its coinage comes from the Z80 (command 1, from
+// DSWA): coin A's 0 coins a credit is free play. In a game (from the start
+// to command 2) a start isn't taken, so coins put in then are kept for the
+// next. (MAME's 51xx, and the exact build, read the first of command 1's
+// numbers a byte late with coin A at 2 coins 1 credit, a race in MAME's
+// scheduler, and so give a credit a coin; this takes the switch's 2.)
 static struct {
 	uint8_t mode;                       // 0 switch (command 5), 1 credits (2)
 	bool game, game_next;               // a game started (until command 2): the buttons' bytes live; from the next VBLANK
@@ -601,14 +605,17 @@ PP_HOT static void h51_vblank(void) {
 	h51.edge = press & 3;
 	if (h51.mode == 0) return;
 	if (h51.game_next) { h51.game = true; h51.game_next = false; }
-	for (int k = 0; k < 2; k++)
-		if ((press & (0x10 << k)) && h51.credits < 99) {
-			uint8_t need = h51.coinage[2 * k] ? h51.coinage[2 * k] : 1;
-			if (++h51.coins[k] >= need) { h51.coins[k] = 0; h51.credits += h51.coinage[2 * k + 1]; }
-		}
-	if ((press & 0x40) && h51.credits < 99) h51.credits++;              // service: a credit
-	if (h51.credits > 99) h51.credits = 99;
-	if ((press & 0x04) && h51.credits >= 1) {                           // the program's start
+	if (!h51.coinage[0]) h51.credits = 100;                             // free play (coin A 0 coins a credit): shown as A0
+	else {
+		for (int k = 0; k < 2; k++)
+			if ((press & (0x10 << k)) && h51.credits < 99) {
+				uint8_t need = h51.coinage[2 * k] ? h51.coinage[2 * k] : 1;
+				if (++h51.coins[k] >= need) { h51.coins[k] = 0; h51.credits += h51.coinage[2 * k + 1]; }
+			}
+		if ((press & 0x40) && h51.credits < 99) h51.credits++;          // service: a credit
+		if (h51.credits > 99) h51.credits = 99;
+	}
+	if ((press & 0x04) && h51.credits >= 1 && !h51.game && !h51.game_next) {   // the program's start (none in a game: coins then are kept)
 		h51.credits--;
 		h51.game_next = true;
 	}
@@ -628,8 +635,9 @@ PP_HOT static uint8_t h51_byte(int k) {
 // The 53xx without its program, as polepos wires it (mode 0): the wheel's
 // count, which follows the dial as the program follows its pulses (as fast
 // as it can: about 30.5 a frame), the three steering inputs that aren't
-// there, and the DIP switch bytes as the program gives them for MAME's
-// defaults.
+// there, and the DIP switch bytes as the program gives them: DSWA in
+// bytes 4, 5 and 7, its low half on top in byte 6 (from the exact build,
+// for every bit of DSWA).
 #define H53_RATE 40347u                 // counts a Z80 cycle, << 26: 30.5 a frame of 50688
 static struct { uint8_t count, last, idx, next; int16_t owed; uint32_t room; at_t at; } h53;
 
@@ -642,7 +650,6 @@ static void h53_reset(void) {
 }
 
 PP_HOT static uint8_t h53_byte(int k) {
-	static uint8_t dsw[4] = {0xff, 0xff, 0xf0, 0xff};
 	if (k == 0) {
 		at_t t = now();
 		uint64_t cyc = (uint64_t)(t - h53.at) / (uint64_t)HZ_AS(PP_CLOCK);
@@ -657,7 +664,7 @@ PP_HOT static uint8_t h53_byte(int k) {
 		h53.room = (uint32_t)(room - ((uint64_t)(step < 0 ? -step : step) << 26));
 		return h53.count;
 	}
-	return k < 4 ? 0 : dsw[k - 4];
+	return k < 4 ? 0 : k == 6 ? (uint8_t)(pp_in.dswa << 4) : pp_in.dswa;
 }
 
 // The 52xx and the 54xx out of the timeslices: what reaches them, queued
