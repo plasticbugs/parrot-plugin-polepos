@@ -89,14 +89,35 @@ static void take(fs_t *fs, const fs_file_t *f, uint8_t *buf, uint32_t max, void 
     take_zip(fs, n, buf, max, tick, found);
 }
 
+// every file in folder but the one whose first cluster is skip (0: none)
 // (each file as the listing comes to it: a listing keeps its place through
 // a file's reads, fsro.h; fs_dir_next gives 1 for each entry)
-uint64_t ppcard_load_roms(fs_t *fs, uint8_t *buf, uint32_t max, void (*tick)(void)) {
+static void take_folder(fs_t *fs, const char *folder, uint32_t skip, uint8_t *buf, uint32_t max, void (*tick)(void),
+                        uint64_t *found) {
     static fs_dir_t dir;                // (too big for the stack)
-    uint64_t found = 0;
     fs_file_t e;
-    if (fs_dir_open_path(fs, &dir, PPCARD_HOME) == FS_OK)
-        while (found != PP_ROMS_ALL && fs_dir_next(fs, &dir, &e) == 1) take(fs, &e, buf, max, tick, &found);
+    if (*found != PP_ROMS_ALL && fs_dir_open_path(fs, &dir, folder) == FS_OK)
+        while (*found != PP_ROMS_ALL && fs_dir_next(fs, &dir, &e) == 1)
+            if (!skip || e.first_clus != skip) take(fs, &e, buf, max, tick, found);
+}
+
+uint64_t ppcard_load_here(fs_t *fs, const char *path, const fs_file_t *f, uint64_t found, uint8_t *buf, uint32_t max,
+                          void (*tick)(void)) {
+    static char folder[256];
+    take(fs, f, buf, max, tick, &found);
+    const char *slash = strrchr(path, '/');
+    if (!slash) return found;
+    const size_t len = (size_t)(slash - path);
+    if (len >= sizeof folder) return found;
+    memcpy(folder, path, len);
+    folder[len] = 0;
+    take_folder(fs, len ? folder : "/", f->first_clus, buf, max, tick, &found);
+    return found;
+}
+
+uint64_t ppcard_load_roms(fs_t *fs, uint64_t found, uint8_t *buf, uint32_t max, void (*tick)(void)) {
+    fs_file_t e;
+    take_folder(fs, PPCARD_HOME, 0, buf, max, tick, &found);
     if (found != PP_ROMS_ALL && fs_find(fs, PPCARD_ZIP, &e) == FS_OK) take(fs, &e, buf, max, tick, &found);
     return found;
 }

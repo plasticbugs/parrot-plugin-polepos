@@ -13,9 +13,12 @@
 // the last one again (its sound once more) and puts the game a list
 // behind. The note counts those.
 //
-// The ROMs (MAME's "polepos" set, and namco51.zip to namco54.zip or their
-// files) are read from the card's /POLEPOS folder, loose or zipped, or from
-// /POLEPOS.ZIP, each known by its size and CRC-32.
+// The ROMs (MAME's "polepos" set: NEEDS /ARCADE/polepos.zip, and
+// namco51.zip to namco54.zip or their files beside it) are read from the
+// file the menu found (firmware 1.11), then the rest of its folder; under
+// an older menu from /ARCADE/polepos.zip and its folder, then the card's
+// /POLEPOS folder, loose or zipped, or /POLEPOS.ZIP; each known by its
+// size and CRC-32.
 //
 // Controls (../pppad.h): the joystick or a USB pad's d-pad or left stick
 // turn the wheel; right fire or a pad's A or ZR is the accelerator, left
@@ -190,7 +193,7 @@ int main(void) {
     fs = (fs_t *)(spare + room_n);
     cvpad_init();
     ppcv_init(&enc, NULL);                          // the messages' (no ROMs yet)
-    message("LOOKING FOR THE ROMS", "IN " PPCARD_HOME " ON THE CARD", NULL, NULL);
+    message("LOOKING FOR THE ROMS", "ON THE CARD", NULL, NULL);
     serve_for(OPEN_US);
     if (!psram) fail("THE PSRAM DIDN'T ANSWER", NULL, NULL, GAME ": the PSRAM didn't answer");
     pp_rom_store = (pp_rom_store_t *)(CVPSRAM_CACHED + STORE_AT);
@@ -200,7 +203,16 @@ int main(void) {
     if (fs_mount(fs, cvsd_read) != FS_OK) fail("NO FAT OR EXFAT ON THE CARD", NULL, NULL, GAME ": the card didn't mount");
     cvd_stage(2);
     watchdog_enable(WATCHDOG_MS, true);
-    uint64_t found = ppcard_load_roms(fs, spare, room_n, card_tick);
+    // The set where the menu found it (NEEDS), then the rest of its
+    // folder. From an older menu: CVPLUGIN_NEED0 and its folder, then
+    // where it was before.
+    fs_file_t f;
+    const char *path = cvsd_need(0, &f);
+    const bool menu = path != NULL;
+    if (!menu && fs_find(fs, CVPLUGIN_NEED0, &f) == FS_OK && !f.is_dir) path = CVPLUGIN_NEED0;
+    uint64_t found = 0;
+    if (path) found = ppcard_load_here(fs, path, &f, found, spare, room_n, card_tick);
+    if (!menu) found = ppcard_load_roms(fs, found, spare, room_n, card_tick);
     cvd_stage(3);
     if (found != PP_ROMS_ALL) {
         int missing = 0;
@@ -213,9 +225,15 @@ int main(void) {
         for (char *c = l2; *c; c++)
             if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
         snprintf(note, sizeof note, GAME ": %d of %d ROMs missing", missing, PP_ROM_FILES);
+        // only the MCUs' ROMs missing: the set is right, the namco5x zips
+        // aren't beside it
         bool mcus = (found & PP_ROMS_GAME) == PP_ROMS_GAME;
-        fail(mcus ? "PUT NAMCO51.ZIP TO NAMCO54.ZIP," : "PUT MAME'S POLEPOS.ZIP AND",
-             mcus ? "OR 51XX-54XX.BIN, IN " PPCARD_HOME : "NAMCO51-54.ZIP IN " PPCARD_HOME, l2, note);
+        if (mcus) fail("PUT NAMCO51.ZIP TO NAMCO54.ZIP", "IN THE SET'S FOLDER", l2, note);
+        if (menu) {                         // the set the menu gave: it asks for another next time
+            cvsd_need_bad(0);
+            fail("THAT ISN'T POLE POSITION'S SET", "PICK IT AGAIN NEXT TIME", l2, note);
+        }
+        fail("PUT MAME'S POLEPOS.ZIP AND", "NAMCO51-54.ZIP IN /ARCADE", l2, note);
     }
     pproms_roms(&roms);
     memcpy(road, roms.road, sizeof road);

@@ -1,8 +1,9 @@
 # polepos (POLEPOS.CVP): Namco's 1982 Pole Position arcade game on the
 # ColecoVision. The cart runs the arcade board (a Z80, two Z8002s, four
 # Namco MCUs and the sound: src/polepos/pp.c, from MAME 0.288) from the user's ROMs
-# on the card (/POLEPOS), and ppcv sends the picture and the sound to the
-# console as the Game Boy kernel's lists. RESET goes back to the menu.
+# on the card (NEEDS /ARCADE/polepos.zip), and ppcv sends the picture and
+# the sound to the console as the Game Boy kernel's lists. RESET goes back
+# to the menu.
 #
 # The ROMs (212K) and the code are more than SRAM holds, so this is a flash
 # binary run in place (XIP) from its slot, with the code a list runs in
@@ -72,5 +73,5 @@ cvpsram_use(polepos)
 cvpad_use(polepos)                           # USB game pads: the port is a host
 pico_enable_stdio_usb(polepos 0)
 pico_enable_stdio_uart(polepos 0)
-cvcart_plugin(polepos ID parrotcart.polepos NAME "Pole Position" VERSION 0.1.8 BY "Parrot Cart"
-              HOME /POLEPOS USES usb-host ICON src/polepos/polepos_icon.txt FILE POLEPOS.CVP README CART-README.md XIP)
+cvcart_plugin(polepos ID parrotcart.polepos NAME "Pole Position" VERSION 0.1.9 BY "Parrot Cart"
+              NEEDS /ARCADE/polepos.zip USES usb-host ICON src/polepos/polepos_icon.txt FILE POLEPOS.CVP README CART-README.md XIP)

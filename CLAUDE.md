@@ -53,8 +53,9 @@ in CMakeLists.txt sets SOURCE_DATE_EPOCH for that. Another GCC makes a
 different file. It may work, but it won't match the release.
 
 To try it, copy `build/POLEPOS.CVP` into `/PLUGINS` on the card, and MAME's
-`polepos` set with the `namco51` to `namco54` sets in `/POLEPOS`. Then start
-it from the cart's menu. RESET on the console goes back to the menu.
+`polepos` set with the `namco51` to `namco54` sets beside it, in `/ARCADE` or
+anywhere the menu is shown it (cart firmware 1.11). Then start it from the
+cart's menu. RESET on the console goes back to the menu.
 
 ## Releases
 
