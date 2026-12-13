@@ -1,7 +1,8 @@
-Changes since 0.1.9:
+Changes since 0.1.10:
 
-- Press 3 on the keypad, or Home on a USB pad, to open the game's settings: laps, game time, demo sounds, speed unit, the practice and extended ranks, and coins. They're the DIP switches of the arcade machine. A change starts the game again. Your high scores are kept.
-- The settings are saved in `polepos.dip` next to your MAME set.
-- Coins you put in during a race now count for the next game. Before, they were lost.
+- The Switch 2 Pro Controller works, plugged in with a cable.
+- New USB pads work as soon as the cart's firmware knows them (firmware 1.17 and later), without a new version of this plugin.
+- When the cart's light is turned off in the menu (firmware 1.18), it stays off while you play.
+- ROM sets stored on the card in more than 1,024 pieces open now.
 
-Source: https://github.com/plasticbugs/parrot-plugin-polepos/tree/v0.1.10
+Source: https://github.com/plasticbugs/parrot-plugin-polepos/tree/v0.1.11
